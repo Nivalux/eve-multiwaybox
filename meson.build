@@ -12,7 +12,6 @@ protos = [
   'ext-image-capture-source-v1',
   'ext-image-copy-capture-v1',
   'ext-foreign-toplevel-list-v1',
-  'wlr-layer-shell-unstable-v1',
   'xdg-shell',
 ]
 
@@ -34,3 +33,6 @@ executable('eve-multiwaybox',
   ['src/main.c', 'src/cJSON.c'] + proto_sources + proto_headers,
   dependencies: [wayland_client, wayland_cursor, cairo_dep],
   install: true)
+
+install_data('data/eve-multiwaybox.desktop',
+  install_dir: get_option('datadir') / 'applications')

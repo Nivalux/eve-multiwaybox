@@ -1,13 +1,14 @@
 # eve-multiwaybox
 
-Live preview wall for several EVE Online clients on a second monitor: every client keeps running on
-its own workspace, the wall shows all of them at once and marks the one you are currently in. One
-small C program — no compositor fork, no screen-cast portal, no PipeWire.
+Live preview wall for several EVE Online clients, drawn in one ordinary window: every client keeps
+running on its own workspace, the wall shows all of them at once and marks the one you are currently
+in. Move it to a second monitor, tile it, float it. One small C program — no compositor fork, no
+screen-cast portal, no PipeWire.
 
 * Captures each window straight from the compositor with `ext-image-copy-capture-v1` +
   `ext-image-capture-source-v1` (shared memory, no GPU export, no permission dialog).
-* Draws the tiles on a layer-shell surface (`zwlr_layer_shell_v1`, layer `bottom`) on the output you
-  pick.
+* Draws the tiles in one normal window (`xdg-shell` toplevel), so you can move it, tile it or float
+  it next to other windows instead of needing an empty workspace.
 * Reads titles, workspace, `visible` and `active` from the compositor IPC socket
   (`$XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock`) and highlights the active client.
 * A click on a tile sends `{"cmd":"action","action":"window-focus","window":"<id>"}`, which raises
@@ -15,7 +16,7 @@ small C program — no compositor fork, no screen-cast portal, no PipeWire.
 
 ## Requirements
 
-A wlroots compositor that provides layer-shell, `ext-image-copy-capture-v1` and the toplevel image
+A wlroots compositor that provides `xdg-shell`, `ext-image-copy-capture-v1` and the toplevel image
 capture source, plus an IPC that can list and focus windows. Tested against
 [umbriel](https://github.com/Nivalux/umbriel).
 
@@ -32,23 +33,21 @@ nix-shell -p gcc pkg-config wayland wayland-scanner cairo --run ./build.sh   # -
 `just check` builds with `-Werror`, `just list` prints the window list, `just fmt` formats. A
 `meson.build` is included for systems that ship the libraries (`meson setup build && ninja -C build`).
 
-Protocol XMLs are vendored in `protocols/`. `xdg-shell` is never called and still has to be there:
-`wayland-scanner` writes a reference to `xdg_popup_interface` into the generated layer-shell request
-table (`get_popup` takes an `<arg type="object" interface="xdg_popup"/>`), and only
-`xdg-shell-protocol.c` defines that symbol, so removing the file fails at link time rather than at
-runtime. The other four could come from a `wayland-protocols` package instead; vendoring keeps the
-build independent of a release that contains `staging/ext-image-copy-capture` at all.
+Protocol XMLs are vendored in `protocols/` because `ext-image-copy-capture-v1` still lives in the
+`staging/` directory of `wayland-protocols`, which no release tarball ships. The other three could
+come from a package instead; vendoring keeps the build to one command.
 
 ## Run
 
 ```sh
 build/eve-multiwaybox --list                          # id, app_id, title, workspace, visible, active
-build/eve-multiwaybox --output <output> --cols 2 --fps 12 -v
+build/eve-multiwaybox --size 1280x720 --cols 2 --fps 12 -v
 ```
 
 | Option | Meaning |
 | --- | --- |
-| `--output NAME` | output for the wall (default: first output) |
+| `--output NAME` | output the initial size and scale are read from (default: first output) |
+| `--size WxH` | initial window size, `WxH` in pixels (default `960x540`) |
 | `--cols N` | tiles per row, `0` = choose so the tile aspect fits the windows (default `0`) |
 | `--fps N` | capture rate per window, clamped to 1..60 (default `12`) |
 | `--gap N`, `--margin N` | pixels between tiles, around the grid (default `8`, `12`) |
@@ -57,16 +56,25 @@ build/eve-multiwaybox --output <output> --cols 2 --fps 12 -v
 | `--launcher` | also show the launcher tile, which shares the clients' `app_id` (off by default) |
 | `--all` | preview every window |
 | `--skip-active` | do not capture the window that is currently on screen (saves GPU) |
-| `--layer L` | `background`, `bottom` (default), `top`, `overlay` |
 | `--no-click-focus` | do not focus a window when its tile is clicked |
 | `--list` | print the compositor window list and exit |
 | `-v`, `--verbose` | log every decision |
 
-The layer surface is requested as `0x0` anchored to all four edges, so the compositor hands out its
-usable area: output scale, rotation and panels with exclusive zones are taken care of, and the wall
-works on a portrait output without special-casing.
+`--size` is only the starting size: after that the compositor decides, so the window can be floated,
+resized, tiled or moved to another monitor, and the grid relayouts on every configure. A left click
+on a tile focuses that client; a left click on the empty area between tiles drags the window itself
+(`xdg_toplevel.move`). Pin the placement with a window rule instead of command-line geometry:
 
-Start it from your compositor's autostart or a systemd user unit that runs after the session.
+```toml
+[[window_rule]]
+match.app_id = "^eve-multiwaybox$"
+default_output = "HDMI-A-1"
+default_floating = true
+default_floating_size_px = { width = 1000, height = 1400 }
+```
+
+`meson install` ships `share/applications/eve-multiwaybox.desktop`, so a launcher can start it
+without a terminal.
 
 ## Why not the portal
 
@@ -98,7 +106,8 @@ native Wayland clients.
   (`kein bildpuffer für '…' - versuch N`).
 * One request per tick and session; a request still outstanding is skipped instead of queued, so a
   slow window cannot back the wall up.
-* Mouse only: keyboard interactivity is disabled, so the wall never steals input from the game.
+* Mouse only: no `xdg_keyboard` is ever created, so keys pressed while the window has focus go
+  nowhere and the wall cannot steal input from the game.
 * Scaled outputs are drawn in logical pixels, which is slightly soft on HiDPI.
 * Windows the compositor refuses to expose (security exclusivity, `captureBlocked`) stay dark.
 

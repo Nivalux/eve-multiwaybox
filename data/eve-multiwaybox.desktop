@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=EVE Multiwaybox
+GenericName=Client preview wall
+Comment=Live previews of EVE Online clients in one movable window
+Exec=eve-multiwaybox
+Terminal=false
+Categories=Game;Utility;
+StartupNotify=false
+Keywords=eve;online;multibox;preview;

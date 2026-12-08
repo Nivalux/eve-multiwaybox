@@ -3,7 +3,7 @@
 #include "ext-foreign-toplevel-list-v1-client-protocol.h"
 #include "ext-image-capture-source-v1-client-protocol.h"
 #include "ext-image-copy-capture-v1-client-protocol.h"
-#include "wlr-layer-shell-unstable-v1-client-protocol.h"
+#include "xdg-shell-client-protocol.h"
 
 #include <cairo/cairo.h>
 #include <errno.h>
@@ -41,7 +41,7 @@ struct cfg {
   int fps;
   int gap;
   int margin;
-  int layer;
+  int width, height;
   int skip_active;
   int verbose;
   int list_only;
@@ -97,7 +97,7 @@ struct app {
   struct wl_display* display;
   struct wl_compositor* compositor;
   struct wl_shm* shm;
-  struct zwlr_layer_shell_v1* layer_shell;
+  struct xdg_wm_base* wm_base;
   struct ext_foreign_toplevel_list_v1* toplevel_list;
   struct ext_image_copy_capture_manager_v1* cap_manager;
   struct ext_foreign_toplevel_image_capture_source_manager_v1* toplevel_cap_manager;
@@ -108,7 +108,9 @@ struct app {
   struct wl_list outputs;
 
   struct wl_surface* surface;
-  struct zwlr_layer_surface_v1* layer_surface;
+  struct xdg_surface* xdg_surface;
+  struct xdg_toplevel* toplevel;
+  int want_w, want_h;
   struct wl_shm_pool* pool;
   struct pbuf buf[2];
   int buf_next;
@@ -266,6 +268,15 @@ static const struct wl_seat_listener seat_listener = {
     .name = seat_handle_name,
 };
 
+static void wm_base_ping(void* d, struct xdg_wm_base* wm, uint32_t serial) {
+  (void)d;
+  xdg_wm_base_pong(wm, serial);
+}
+
+static const struct xdg_wm_base_listener wm_base_listener = {
+    .ping = wm_base_ping,
+};
+
 static void registry_global(void* d, struct wl_registry* registry, uint32_t name, const char* iface, uint32_t version) {
   struct app* a = d;
   if (!strcmp(iface, wl_compositor_interface.name)) {
@@ -275,8 +286,9 @@ static void registry_global(void* d, struct wl_registry* registry, uint32_t name
   } else if (!strcmp(iface, wl_seat_interface.name)) {
     a->seat = wl_registry_bind(registry, name, &wl_seat_interface, 5);
     wl_seat_add_listener(a->seat, &seat_listener, a);
-  } else if (!strcmp(iface, zwlr_layer_shell_v1_interface.name)) {
-    a->layer_shell = wl_registry_bind(registry, name, &zwlr_layer_shell_v1_interface, 1);
+  } else if (!strcmp(iface, xdg_wm_base_interface.name)) {
+    a->wm_base = wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
+    xdg_wm_base_add_listener(a->wm_base, &wm_base_listener, a);
   } else if (!strcmp(iface, ext_foreign_toplevel_list_v1_interface.name)) {
     a->toplevel_list = wl_registry_bind(registry, name, &ext_foreign_toplevel_list_v1_interface, 1);
     ext_foreign_toplevel_list_v1_add_listener(a->toplevel_list, &list_listener, a);
@@ -1162,7 +1174,7 @@ static void paint_capture(struct app* a, cairo_t* cr, struct win* w, int dx, int
 }
 
 static void draw(struct app* a) {
-  if (!a->configured || !a->layer_surface) {
+  if (!a->configured || !a->toplevel) {
     return;
   }
   int idx = -1;
@@ -1332,27 +1344,49 @@ static void panel_resize(struct app* a, int width, int height) {
   }
   a->configured = 1;
   a->dirty = 1;
-  log_always(
-      "Panel %dx%d auf Monitor '%s'", a->width, a->height, a->target && a->target->name[0] ? a->target->name : "?"
-  );
+  log_always("Fenster %dx%d", a->width, a->height);
 }
 
-static void
-layer_configure(void* d, struct zwlr_layer_surface_v1* s, uint32_t serial, uint32_t width, uint32_t height) {
+static void xdg_surface_configure(void* d, struct xdg_surface* s, uint32_t serial) {
   struct app* a = d;
-  zwlr_layer_surface_v1_ack_configure(s, serial);
-  panel_resize(a, (int)width, (int)height);
+  xdg_surface_ack_configure(s, serial);
+  if (a->want_w > 0 && a->want_h > 0 && (a->want_w != a->width || a->want_h != a->height)) {
+    panel_resize(a, a->want_w, a->want_h);
+  }
 }
 
-static void layer_closed(void* d, struct zwlr_layer_surface_v1* s) {
+static const struct xdg_surface_listener xdg_surface_listener = {
+    .configure = xdg_surface_configure,
+};
+
+static void xdg_tl_configure(void* d, struct xdg_toplevel* t, int32_t width, int32_t height, struct wl_array* states) {
   struct app* a = d;
-  (void)s;
+  (void)t;
+  (void)states;
+  if (width > 0) {
+    a->want_w = width;
+  }
+  if (height > 0) {
+    a->want_h = height;
+  }
+}
+
+static void xdg_tl_close(void* d, struct xdg_toplevel* t) {
+  struct app* a = d;
+  (void)t;
   a->run = 0;
 }
 
-static const struct zwlr_layer_surface_v1_listener layer_listener = {
-    .configure = layer_configure,
-    .closed = layer_closed,
+static void xdg_tl_wm_capabilities(void* d, struct xdg_toplevel* t, struct wl_array* caps) {
+  (void)d;
+  (void)t;
+  (void)caps;
+}
+
+static const struct xdg_toplevel_listener xdg_toplevel_listener = {
+    .configure = xdg_tl_configure,
+    .close = xdg_tl_close,
+    .wm_capabilities = xdg_tl_wm_capabilities,
 };
 
 static void ensure_cursor(struct app* a) {
@@ -1444,7 +1478,13 @@ static void ptr_button(void* d, struct wl_pointer* p, uint32_t serial, uint32_t 
   (void)p;
   (void)time;
   a->serial = serial;
-  if (button != BTN_LEFT || state != WL_POINTER_BUTTON_STATE_PRESSED || a->hover < 0) {
+  if (button != BTN_LEFT || state != WL_POINTER_BUTTON_STATE_PRESSED) {
+    return;
+  }
+  if (a->hover < 0) {
+    if (a->toplevel && a->seat) {
+      xdg_toplevel_move(a->toplevel, a->seat, serial);
+    }
     return;
   }
   for (int k = 0; k < a->n_win; k++) {
@@ -1550,7 +1590,7 @@ static void handle_tick(struct app* a) {
 static void usage(const char* prog) {
   printf(
       "usage: %s [options]\n"
-      "  --output NAME      monitor for the preview wall\n"
+      "  --output NAME      monitor to size the window for (default: first)\n"
       "  --cols N           tiles per row (0 = auto)\n"
       "  --fps N            capture rate per window (default 12)\n"
       "  --gap N            pixels between tiles (default 8)\n"
@@ -1561,25 +1601,12 @@ static void usage(const char* prog) {
       "  --launcher         also show the EVE launcher (hidden by default)\n"
       "  --all              preview every window\n"
       "  --skip-active      skip capturing the window that is currently shown\n"
-      "  --layer L          background|bottom|top|overlay (default bottom)\n"
+      "  --size WxH         initial window size (default 960x540)\n"
       "  --no-click-focus   do not focus a client when its tile is clicked\n"
       "  --list             print the compositor window list and exit\n"
       "  -v, --verbose      debug output\n",
       prog
   );
-}
-
-static const char* layer_name(int layer) {
-  switch (layer) {
-  case ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND:
-    return "background";
-  case ZWLR_LAYER_SHELL_V1_LAYER_TOP:
-    return "top";
-  case ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY:
-    return "overlay";
-  default:
-    return "bottom";
-  }
 }
 
 static int parse_cfg(int argc, char** argv, struct cfg* cfg) {
@@ -1588,7 +1615,8 @@ static int parse_cfg(int argc, char** argv, struct cfg* cfg) {
   cfg->fps = 12;
   cfg->gap = 8;
   cfg->margin = 12;
-  cfg->layer = ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM;
+  cfg->width = 960;
+  cfg->height = 540;
   cfg->click_focus = 1;
   snprintf(cfg->match[0], sizeof(cfg->match[0]), "EVE - ");
   cfg->n_match = 1;
@@ -1634,15 +1662,10 @@ static int parse_cfg(int argc, char** argv, struct cfg* cfg) {
       cfg->skip_active = 1;
     } else if (!strcmp(s, "--no-click-focus")) {
       cfg->click_focus = 0;
-    } else if (!strcmp(s, "--layer") && v) {
-      if (!strcmp(v, "background")) {
-        cfg->layer = ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND;
-      } else if (!strcmp(v, "top")) {
-        cfg->layer = ZWLR_LAYER_SHELL_V1_LAYER_TOP;
-      } else if (!strcmp(v, "overlay")) {
-        cfg->layer = ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY;
-      } else {
-        cfg->layer = ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM;
+    } else if (!strcmp(s, "--size") && v) {
+      if (sscanf(v, "%dx%d", &cfg->width, &cfg->height) != 2 || cfg->width < 1 || cfg->height < 1) {
+        fprintf(stderr, "--size erwartet WxH, zum Beispiel --size 1280x720\n");
+        return -1;
       }
       i++;
     } else if (!strcmp(s, "--list")) {
@@ -1833,8 +1856,8 @@ int main(int argc, char** argv) {
   wl_display_roundtrip(a->display);
   wl_display_roundtrip(a->display);
 
-  if (!a->compositor || !a->shm || !a->layer_shell) {
-    fprintf(stderr, "missing compositor interface (compositor/shm/layer-shell)\n");
+  if (!a->compositor || !a->shm || !a->wm_base) {
+    fprintf(stderr, "missing compositor interface (compositor/shm/xdg-shell)\n");
     return 1;
   }
   if (!a->toplevel_cap_manager) {
@@ -1872,10 +1895,7 @@ int main(int argc, char** argv) {
   }
   a->target = target;
   a->scale = target->scale > 0 ? target->scale : 1;
-  log_always(
-      "Vorschau-Wand auf Monitor '%s' (%dx%d), Layer %s", target->name, target->width, target->height,
-      layer_name(cfg.layer)
-  );
+  log_always("Vorschau-Fenster auf Monitor '%s' (%dx%d)", target->name, target->width, target->height);
   if (cfg.n_match || cfg.app_id[0]) {
     log_always(
         "Filter: Titel enthält '%s'%s, oder app_id enthält '%s'%s", cfg.n_match ? cfg.match[0] : "-",
@@ -1892,20 +1912,16 @@ int main(int argc, char** argv) {
   fflush(stderr);
 
   a->surface = wl_compositor_create_surface(a->compositor);
-  a->layer_surface =
-      zwlr_layer_shell_v1_get_layer_surface(a->layer_shell, a->surface, target->wl, cfg.layer, "eve-multiwaybox");
-  zwlr_layer_surface_v1_add_listener(a->layer_surface, &layer_listener, a);
-  zwlr_layer_surface_v1_set_anchor(
-      a->layer_surface,
-      ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP
-          | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM
-          | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT
-          | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT
-  );
-  zwlr_layer_surface_v1_set_keyboard_interactivity(a->layer_surface, 0);
-  /* 0x0 + Verankerung an allen Kanten: der Compositor gibt uns die nutzbare
-     Flaeche des Monitors — inklusive Drehung und Leisten. */
-  zwlr_layer_surface_v1_set_size(a->layer_surface, 0, 0);
+  a->xdg_surface = xdg_wm_base_get_xdg_surface(a->wm_base, a->surface);
+  xdg_surface_add_listener(a->xdg_surface, &xdg_surface_listener, a);
+  a->toplevel = xdg_surface_get_toplevel(a->xdg_surface);
+  xdg_toplevel_add_listener(a->toplevel, &xdg_toplevel_listener, a);
+  xdg_toplevel_set_app_id(a->toplevel, "eve-multiwaybox");
+  xdg_toplevel_set_title(a->toplevel, "EVE Multiwaybox");
+  xdg_toplevel_set_min_size(a->toplevel, 320, 180);
+  a->want_w = cfg.width;
+  a->want_h = cfg.height;
+  panel_resize(a, cfg.width, cfg.height);
   wl_surface_commit(a->surface);
 
   if (!a->toplevel_list) {
