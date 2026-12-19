@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/socket.h>
@@ -103,6 +104,8 @@ struct app {
   struct ext_foreign_toplevel_image_capture_source_manager_v1* toplevel_cap_manager;
   struct wl_seat* seat;
   struct wl_pointer* pointer;
+  struct wl_keyboard* keyboard;
+  int shift_down;
   struct wl_cursor_theme* cursor_theme;
   struct wl_surface* cursor_surface;
   struct wl_list outputs;
@@ -132,6 +135,7 @@ struct app {
 
   double ptr_x, ptr_y;
   int hover;
+  double crop;
   int hint_done;
   int raw_shown;
   int64_t start_ms;
@@ -143,6 +147,7 @@ struct app {
 static struct win* win_by_id(const char* id);
 static void schedule_draw(struct app* a);
 static void assign_slots(struct app* a);
+static int pick_cols(struct app* a, int n);
 static int is_candidate(struct app* a, struct win* w);
 static void ipc_drain(struct app* a);
 static void ipc_connect(struct app* a);
@@ -251,11 +256,76 @@ static const struct wl_output_listener output_listener = {
     .description = out_handle_desc,
 };
 
+static void
+kb_mods(void* d, struct wl_keyboard* k, uint32_t serial, uint32_t dep, uint32_t lat, uint32_t lck, uint32_t group) {
+  struct app* a = d;
+  (void)k;
+  (void)serial;
+  (void)lat;
+  (void)lck;
+  (void)group;
+  a->shift_down = (dep & 0x1) != 0;
+}
+
+static void kb_keymap(void* d, struct wl_keyboard* k, uint32_t format, int32_t fd, uint32_t size) {
+  (void)d;
+  (void)k;
+  (void)format;
+  (void)size;
+  close(fd);
+}
+
+static void
+kb_enter(void* d, struct wl_keyboard* k, uint32_t serial, struct wl_surface* surface, struct wl_array* keys) {
+  (void)d;
+  (void)k;
+  (void)serial;
+  (void)surface;
+  (void)keys;
+}
+
+static void kb_key(void* d, struct wl_keyboard* k, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
+  (void)d;
+  (void)k;
+  (void)serial;
+  (void)time;
+  (void)key;
+  (void)state;
+}
+
+static void kb_repeat_info(void* d, struct wl_keyboard* k, int32_t rate, int32_t delay) {
+  (void)d;
+  (void)k;
+  (void)rate;
+  (void)delay;
+}
+
+static void kb_leave(void* d, struct wl_keyboard* k, uint32_t serial, struct wl_surface* surface) {
+  struct app* a = d;
+  (void)k;
+  (void)serial;
+  (void)surface;
+  a->shift_down = 0;
+}
+
+static const struct wl_keyboard_listener keyboard_listener = {
+    .keymap = kb_keymap,
+    .enter = kb_enter,
+    .leave = kb_leave,
+    .key = kb_key,
+    .modifiers = kb_mods,
+    .repeat_info = kb_repeat_info,
+};
+
 static void seat_handle_caps(void* d, struct wl_seat* seat, uint32_t caps) {
   struct app* a = d;
   if ((caps & WL_SEAT_CAPABILITY_POINTER) && !a->pointer) {
     a->pointer = wl_seat_get_pointer(seat);
     bind_pointer(a);
+  }
+  if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !a->keyboard) {
+    a->keyboard = wl_seat_get_keyboard(seat);
+    wl_keyboard_add_listener(a->keyboard, &keyboard_listener, a);
   }
 }
 static void seat_handle_name(void* d, struct wl_seat* seat, const char* name) {
@@ -795,7 +865,13 @@ static void assign_slots(struct app* a) {
     a->win[i].slot = -1;
     cap_close(a, &a->win[i]);
   }
-  a->n_slot = slots < MAX_SLOTS ? slots : MAX_SLOTS;
+  int new_n = slots < MAX_SLOTS ? slots : MAX_SLOTS;
+  if (new_n != a->n_slot) {
+    int cols = a->cfg->cols > 0 ? a->cfg->cols : pick_cols(a, new_n > 0 ? new_n : 1);
+    int rows = (new_n + cols - 1) / (cols > 0 ? cols : 1);
+    log_msg(a, "layout: %d Client(s) -> %dx%d", new_n, cols, rows);
+  }
+  a->n_slot = new_n;
 }
 
 static void ipc_send(struct app* a, const char* text) {
@@ -1044,18 +1120,19 @@ static void ipc_focus(struct app* a, struct win* w) {
 
 /* Seitenverhältnis des ersten bekannten Fensterinhalts. */
 static double content_aspect(struct app* a) {
+  double f = 1.0 - a->crop;
   for (int i = 0; i < a->n_win; i++) {
     struct win* w = &a->win[i];
     if (w->used && w->slot >= 0) {
       if (w->win_w > 0 && w->win_h > 0) {
-        return (double)w->win_w / (double)w->win_h;
+        return (double)w->win_w * f / (double)w->win_h;
       }
       if (w->cap.w > 0 && w->cap.h > 0) {
-        return (double)w->cap.w / (double)w->cap.h;
+        return (double)w->cap.w * f / (double)w->cap.h;
       }
     }
   }
-  return 16.0 / 9.0;
+  return (16.0 / 9.0) * f;
 }
 
 /* Spaltenzahl, deren Kacheln am nächsten am Inhalt-Seitenverhältnis liegen. */
@@ -1072,9 +1149,15 @@ static int pick_cols(struct app* a, int n) {
     if (tw <= 1 || th <= 1) {
       continue;
     }
-    double score = fabs(log((tw / th) / ar));
+    double tar = tw / th;
+    double score = fabs(log(tar / ar));
+    if (tar < 0.6) {
+      score += log(0.6 / tar);
+    } else if (tar > 2.0) {
+      score += log(tar / 2.0);
+    }
     if (n % cols) {
-      score += 0.08;
+      score += 0.5;
     }
     if (score < best_score) {
       best_score = score;
@@ -1119,7 +1202,16 @@ static void paint_capture(struct app* a, cairo_t* cr, struct win* w, int dx, int
       || c->transform == WL_OUTPUT_TRANSFORM_FLIPPED_90
       || c->transform == WL_OUTPUT_TRANSFORM_FLIPPED_270;
   double sw = (double)c->w, sh = (double)c->h;
-  double vsw = rot ? sh : sw, vsh = rot ? sw : sh;
+  double f = 1.0 - a->crop;
+  double x0 = 0, y0 = 0, cw = sw, ch = sh;
+  if (rot) {
+    y0 = sh * (1.0 - f) / 2.0;
+    ch = sh * f;
+  } else {
+    x0 = sw * (1.0 - f) / 2.0;
+    cw = sw * f;
+  }
+  double vsw = rot ? ch : cw, vsh = rot ? cw : ch;
   double s = fmin((double)dw / vsw, (double)dh / vsh);
   double iw = vsw * s, ih = vsh * s;
   double ox = dx + (dw - iw) / 2.0, oy = dy + (dh - ih) / 2.0;
@@ -1164,6 +1256,7 @@ static void paint_capture(struct app* a, cairo_t* cr, struct win* w, int dx, int
   cairo_clip(cr);
   cairo_translate(cr, ox, oy);
   cairo_transform(cr, &m);
+  cairo_translate(cr, -x0, -y0);
   cairo_set_source_surface(cr, c->surface, 0, 0);
   cairo_pattern_t* pat = cairo_get_source(cr);
   cairo_pattern_set_extend(pat, CAIRO_EXTEND_NONE);
@@ -1171,6 +1264,25 @@ static void paint_capture(struct app* a, cairo_t* cr, struct win* w, int dx, int
   cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
   cairo_paint(cr);
   cairo_restore(cr);
+}
+
+static void label_workspace(char* out, size_t cap, const char* ws) {
+  if (!strncasecmp(ws, "ws-", 3)) {
+    snprintf(out, cap, "#%s", ws + 3);
+  } else {
+    snprintf(out, cap, "%s", ws);
+  }
+}
+
+static void label_title(char* out, size_t cap, const char* title) {
+  const char* p = title;
+  if (!strncasecmp(p, "EVE - ", 6)) {
+    p += 6;
+  }
+  while (*p == ' ') {
+    p++;
+  }
+  snprintf(out, cap, "%s", p);
 }
 
 static void draw(struct app* a) {
@@ -1265,16 +1377,20 @@ static void draw(struct app* a) {
     cairo_rectangle(cr, x + lw / 2, y + lw / 2, tw - lw, th - lw);
     cairo_stroke(cr);
 
-    char label[320];
+    char label[512];
     char extra[64];
+    char ws[64];
+    char title[256];
     extra[0] = '\0';
     if (w->cap.has_data && w->cap.last_frame && now_ms() - w->cap.last_frame > 2500) {
       snprintf(extra, sizeof(extra), "  [kein neues Bild]");
     }
-    if (w->workspace[0]) {
-      snprintf(label, sizeof(label), "%s  %s%s%s", w->workspace, w->title, w->visible ? "  [aktiv]" : "", extra);
+    label_workspace(ws, sizeof(ws), w->workspace);
+    label_title(title, sizeof(title), w->title);
+    if (ws[0]) {
+      snprintf(label, sizeof(label), "%s  %s%s", ws, title, extra);
     } else {
-      snprintf(label, sizeof(label), "%s%s%s", w->title, w->visible ? "  [aktiv]" : "", extra);
+      snprintf(label, sizeof(label), "%s%s", title, extra);
     }
 
     cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
@@ -1497,11 +1613,35 @@ static void ptr_button(void* d, struct wl_pointer* p, uint32_t serial, uint32_t 
 }
 
 static void ptr_axis(void* d, struct wl_pointer* p, uint32_t t, uint32_t axis, wl_fixed_t v) {
-  (void)d;
+  struct app* a = d;
   (void)p;
   (void)t;
-  (void)axis;
-  (void)v;
+  if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL || !a->shift_down) {
+    return;
+  }
+  double delta = wl_fixed_to_double(v);
+  if (delta == 0) {
+    return;
+  }
+  double step = -delta * 0.05;
+  if (step > 0.05) {
+    step = 0.05;
+  }
+  if (step < -0.05) {
+    step = -0.05;
+  }
+  double c = a->crop + step;
+  if (c < 0) {
+    c = 0;
+  }
+  if (c > 0.5) {
+    c = 0.5;
+  }
+  if (c != a->crop) {
+    a->crop = c;
+    a->dirty = 1;
+    log_msg(a, "crop global: %.0f%%", c * 100);
+  }
 }
 static void ptr_frame(void* d, struct wl_pointer* p) {
   (void)d;
@@ -1603,6 +1743,7 @@ static void usage(const char* prog) {
       "  --skip-active      skip capturing the window that is currently shown\n"
       "  --size WxH         initial window size (default 960x540)\n"
       "  --no-click-focus   do not focus a client when its tile is clicked\n"
+      "                     (shift+scroll crops all tiles symmetrically, up to 50%%)\n"
       "  --list             print the compositor window list and exit\n"
       "  -v, --verbose      debug output\n",
       prog
