@@ -1,0 +1,14 @@
+Monitore: DP-1(3440x1440) DP-3(1920x1080)
+  Titel='EVE - Crizu' app_id='steam_app_8500' id=149f46cd9e7e80175739df84ada8157e
+VORSCHAU  Titel='EVE - Frauke Pauke' app_id='steam_app_8500' id=8803c7c4d29cd876fa855f2da5f57429
+Vorschau-Fenster auf Monitor 'DP-1' (3440x1440)
+Filter: Titel enthält 'EVE - ', oder app_id enthält '8500', Launcher ohne Kachel
+Fenster 960x540
+umbriel-IPC verbunden: /run/user/1000/umbriel-wayland-0.sock
+erste IPC-Nachricht: {"data":[{"active":true,"app_id":"dev-nohus-rift-MainKt","border_effect":{"name":"","overlay":"","pool":"","source":"default","suppressed":false},"column":1,"content_type":"none","floating":false,"focused":true,"fullscreen":false,"h":931,"i
+Fenster 1036x1870
+Bildpuffer 3440x1441 für 'EVE - Crizu'
+Bildpuffer 3440x1441 für 'EVE - Frauke Pauke'
+kachel 1012x423 -> bild 1009x423 in (13,509), quellpixel 3440x1441, transform 0
+kachel 1012x423 -> bild 1009x423 in (13,936), quellpixel 3440x1441, transform 0
+Fenster 1036x618

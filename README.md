@@ -2,7 +2,7 @@
 
 Live preview wall for several EVE Online clients, drawn in one ordinary window: every client keeps
 running on its own workspace, the wall shows all of them at once and marks the one you are currently
-in. Move it to a second monitor, tile it, float it. One small C program — no compositor fork, no
+in. Move it to a second monitor, tile it, float it. One small Zig program — no compositor fork, no
 screen-cast portal, no PipeWire.
 
 * Captures each window straight from the compositor with `ext-image-copy-capture-v1` +
@@ -20,28 +20,28 @@ A wlroots compositor that provides `xdg-shell`, `ext-image-copy-capture-v1` and 
 capture source, plus an IPC that can list and focus windows. Tested against
 [umbriel](https://github.com/Nivalux/umbriel).
 
-Building needs `gcc`, `pkg-config`, `wayland-scanner`, `wayland-client`, `wayland-cursor` and
+Building needs Zig 0.17, `pkg-config`, `wayland-scanner`, `wayland-client`, `wayland-cursor` and
 `cairo` - or just Nix.
 
 ## Build
 
 ```sh
-nix-shell -p gcc pkg-config wayland wayland-scanner cairo --run ./build.sh   # -> build/eve-multiwaybox
+nix-shell shell.nix --run zig build   # -> zig-out/bin/eve-multiwaybox
 ```
 
 `just build` does the same and drops into `nix-shell` when the toolchain is not already active,
-`just check` builds with `-Werror`, `just list` prints the window list, `just fmt` formats. A
-`meson.build` is included for systems that ship the libraries (`meson setup build && ninja -C build`).
+`just list` prints the window list, `just fmt` formats, `just check` runs `zig fmt --check` and the
+unit tests.
 
-Protocol XMLs are vendored in `protocols/` because `ext-image-copy-capture-v1` still lives in the
-`staging/` directory of `wayland-protocols`, which no release tarball ships. The other three could
-come from a package instead; vendoring keeps the build to one command.
+Nothing is vendored: the protocol XMLs (including `staging/ext-image-copy-capture-v1`) come from the
+system `wayland-protocols` package, and the Clay layout bindings (`zclay`) are fetched by
+`zig build` through `build.zig.zon`.
 
 ## Run
 
 ```sh
-build/eve-multiwaybox --list                          # id, app_id, title, workspace, visible, active
-build/eve-multiwaybox --size 1280x720 --cols 2 --fps 12 -v
+zig-out/bin/eve-multiwaybox --list                          # id, app_id, title, workspace, visible, active
+zig-out/bin/eve-multiwaybox --size 1280x720 --cols 2 --fps 12 -v
 ```
 
 | Option | Meaning |
@@ -73,8 +73,8 @@ default_floating = true
 default_floating_size_px = { width = 1000, height = 1400 }
 ```
 
-`meson install` ships `share/applications/eve-multiwaybox.desktop`, so a launcher can start it
-without a terminal.
+`zig build install` ships `zig-out/share/applications/eve-multiwaybox.desktop`, so a launcher can
+start it without a terminal.
 
 ## Why not the portal
 
@@ -114,8 +114,8 @@ native Wayland clients.
 ## Debugging
 
 ```sh
-build/eve-multiwaybox --list
-build/eve-multiwaybox -v --all --output <output>
+zig-out/bin/eve-multiwaybox --list
+zig-out/bin/eve-multiwaybox -v --all --output <output>
 printf '{"cmd":"windows"}\n' | socat - "$XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock"
 ```
 
