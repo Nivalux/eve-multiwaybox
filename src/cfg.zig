@@ -8,7 +8,7 @@ pub const Config = struct {
     app_id: []const u8 = "8500",
     launcher: bool = false,
     match: [consts.MAX_MATCH][]const u8 = undefined,
-    n_match: usize = 1,
+    n_match: usize = 0,
     cols: i32 = 0,
     fps: i32 = 12,
     gap: i32 = 4,
@@ -29,8 +29,8 @@ pub fn usage(prog: []const u8) void {
         \\  --fps N            capture rate per window (default 12)
         \\  --gap N            pixels between tiles (default 4)
         \\  --margin N         pixels around the grid (default 12)
-        \\  --match STR        title substring to preview (repeatable, default 'EVE - ')
-        \\  --app-id STR       app_id substring to preview (default '8500')
+        \\  --app-id STR       app_id-Substring als festes Filter (default '8500', leer = aus)
+        \\  --match STR        zusätzliches Titel-Substring verlangen (wiederholbar, standardmäßig aus)
         \\  --launcher         also show the EVE launcher (hidden by default)
         \\  --all              preview every window
         \\  --skip-active      skip capturing the window that is currently shown
@@ -60,7 +60,6 @@ fn parseSize(s: []const u8, cfg: *Config) bool {
 /// Parses argv (including argv[0]); returns null on unknown/invalid arguments.
 pub fn parse(alloc: std.mem.Allocator, args: std.process.Args) ?Config {
     var cfg = Config{};
-    cfg.match[0] = alloc.dupe(u8, "EVE - ") catch return null;
     cfg.app_id = alloc.dupe(u8, cfg.app_id) catch return null;
     var argv_list = std.ArrayList([:0]const u8).empty;
     defer argv_list.deinit(alloc);

@@ -158,6 +158,13 @@ pub fn setStr(alloc: std.mem.Allocator, dst: *[]const u8, s: []const u8) void {
     dst.* = if (s.len > 0) dupStr(alloc, s) else "";
 }
 
+pub fn freeWinStrings(alloc: std.mem.Allocator, w: *Window) void {
+    if (w.id.len > 0) alloc.free(w.id);
+    if (w.title.len > 0) alloc.free(w.title);
+    if (w.app_id.len > 0) alloc.free(w.app_id);
+    if (w.workspace.len > 0) alloc.free(w.workspace);
+}
+
 pub fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     if (needle.len == 0) return true;
     if (needle.len > haystack.len) return false;

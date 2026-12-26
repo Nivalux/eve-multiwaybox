@@ -24,6 +24,7 @@ fn tlClosed(d: ?*anyopaque, h: ?*api.ext_foreign_toplevel_handle_v1) callconv(.c
     app.logMsg(a, "window closed: {s}", .{w.title});
     capture.capClose(w);
     api.ext_foreign_toplevel_handle_v1_destroy(h.?);
+    app.freeWinStrings(a.allocator, w);
     w.* = .{};
     w.slot = -1;
     w.cap.fd = -1;
@@ -102,13 +103,17 @@ pub const list_listener = api.ext_foreign_toplevel_list_v1_listener{
 };
 
 pub fn isCandidate(a: *const App, w: *const Window) bool {
-    if (!a.cfg.launcher and w.title.len > 0 and app.containsIgnoreCase(w.title, "launcher")) return false;
-    if (a.cfg.n_match == 0 and a.cfg.app_id.len == 0) return true;
-    if (a.cfg.app_id.len > 0 and w.app_id.len > 0 and app.containsIgnoreCase(w.app_id, a.cfg.app_id)) return true;
-    for (a.cfg.match[0..a.cfg.n_match]) |m| {
-        if (w.title.len > 0 and app.containsIgnoreCase(w.title, m)) return true;
+    if (a.cfg.app_id.len > 0) {
+        if (!(w.app_id.len > 0 and app.containsIgnoreCase(w.app_id, a.cfg.app_id))) return false;
     }
-    return false;
+    if (!a.cfg.launcher and w.title.len > 0 and app.containsIgnoreCase(w.title, "launcher")) return false;
+    if (a.cfg.n_match > 0) {
+        for (a.cfg.match[0..a.cfg.n_match]) |m| {
+            if (w.title.len > 0 and app.containsIgnoreCase(w.title, m)) return true;
+        }
+        return false;
+    }
+    return true;
 }
 
 fn winOrder(_: void, l: *Window, r: *Window) bool {

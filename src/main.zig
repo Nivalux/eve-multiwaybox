@@ -617,15 +617,25 @@ fn run(a: *App) void {
     a.target = target_out;
     a.scale = if (target_out.scale > 0) target_out.scale else 1;
     log.always("Vorschau-Fenster auf Monitor '{s}' ({d}x{d})", .{ target_out.name, target_out.width, target_out.height });
-    if (a.cfg.n_match > 0 or a.cfg.app_id.len > 0) {
+    if (a.cfg.n_match > 0 and a.cfg.app_id.len > 0) {
         log.always(
-            "Filter: Titel enthält '{s}'{s}, oder app_id enthält '{s}'{s}",
+            "Filter: app_id enthält '{s}' und Titel enthält '{s}'{s}{s}",
             .{
-                if (a.cfg.n_match > 0) a.cfg.match[0] else "-",
-                if (a.cfg.n_match > 1) " (u. a.)" else "",
                 a.cfg.app_id,
+                a.cfg.match[0],
+                if (a.cfg.n_match > 1) " (u. a.)" else "",
                 if (a.cfg.launcher) "" else ", Launcher ohne Kachel",
             },
+        );
+    } else if (a.cfg.app_id.len > 0) {
+        log.always(
+            "Filter: app_id enthält '{s}'{s}",
+            .{ a.cfg.app_id, if (a.cfg.launcher) "" else ", Launcher ohne Kachel" },
+        );
+    } else if (a.cfg.n_match > 0) {
+        log.always(
+            "Filter: Titel enthält '{s}'{s}",
+            .{ a.cfg.match[0], if (a.cfg.n_match > 1) " (u. a.)" else "" },
         );
     } else {
         log.always("Filter: alle Fenster", .{});
@@ -718,6 +728,7 @@ pub fn main(init: std.process.Init) !void {
     var cfg = cfg_mod.parse(alloc, init.minimal.args) orelse std.process.exit(1);
 
     if (cfg.list_only) {
+        cfg_mod.usage(std.mem.sliceTo(init.minimal.args.vector[0], 0));
         const path = ipc.ipcPath(alloc, init.minimal.environ) orelse {
             errPrint("no ipc socket path", .{});
             std.process.exit(1);
@@ -744,10 +755,7 @@ fn cleanup(a: *App) void {
     const alloc = a.allocator;
     for (&a.win) |*w| {
         capture.capClose(w);
-        if (w.id.len > 0) alloc.free(w.id);
-        if (w.title.len > 0) alloc.free(w.title);
-        if (w.app_id.len > 0) alloc.free(w.app_id);
-        if (w.workspace.len > 0) alloc.free(w.workspace);
+        app.freeWinStrings(alloc, w);
     }
     for (a.outputs.items) |oi| {
         if (oi.name.len > 0) alloc.free(oi.name);
